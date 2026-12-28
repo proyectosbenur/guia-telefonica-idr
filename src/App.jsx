@@ -698,7 +698,7 @@ export default function App() {
             <div className="brand-text">
               <span className="brand-title">Intendencia Departamental de Rivera</span>
               <span className="brand-subtitle">
-                Guía Telefónica y Correos Institucionales · Gestión de Calidad
+                Creciendo con equidad · Agraciada 570 · Tel. 4623 1900
               </span>
             </div>
           </div>
@@ -1471,8 +1471,9 @@ export default function App() {
       <footer className="site-footer">
         <div className="container footer-inner">
           <div>
-            <strong>Intendencia Departamental de Rivera</strong> · Guía Telefónica Digital ·
-            Fuente base: Unidad Sistema Gestión de Calidad (Agosto 2024)
+            <strong>Intendencia Departamental de Rivera</strong> — <em>Creciendo con equidad</em> ·
+            Lunes a Viernes de 8:15 a 15:00 h · Agraciada 570, Rivera (<strong>4623 1900</strong>) ·
+            Mdeo: Cuareim 1533 (<strong>2908 0468</strong>)
           </div>
           <div className="no-print" style={{ display: 'flex', gap: 12, alignItems: 'center' }}>
             <button

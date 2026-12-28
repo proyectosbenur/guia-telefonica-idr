@@ -11,8 +11,8 @@ export const DIRECCIONES = [
     id: 'Secretaría General',
     label: 'Secretaría General',
     shortLabel: 'Sec. General',
-    color: '#0F2537',
-    bg: '#EBF0F5',
+    color: '#003399',
+    bg: '#E8EFFA',
     cabecera: 'Interno 116',
   },
   {

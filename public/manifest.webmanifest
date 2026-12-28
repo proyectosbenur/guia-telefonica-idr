@@ -1,0 +1,19 @@
+{
+  "name": "Guía Telefónica — Intendencia Departamental de Rivera",
+  "short_name": "Guía IDR",
+  "description": "Sistema inteligente de búsqueda de internos, teléfonos, WhatsApp y correos oficiales de la Intendencia Departamental de Rivera.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#f3f6fa",
+  "theme_color": "#003399",
+  "lang": "es-UY",
+  "orientation": "portrait-primary",
+  "icons": [
+    {
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
