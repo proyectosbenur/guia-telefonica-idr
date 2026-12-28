@@ -46,6 +46,7 @@ import {
   dbRowToEntry,
   dbRowToAudit,
   dbRowToSuggestion,
+  dbRowToUsuario,
   signOutAdmin,
   fetchDirectoryFromSupabase,
   upsertEntryInSupabase,
@@ -57,6 +58,9 @@ import {
   createSuggestionInSupabase,
   updateSuggestionStatusInSupabase,
   deleteSuggestionInSupabase,
+  fetchUsuariosFromSupabase,
+  upsertUsuarioInSupabase,
+  deleteUsuarioInSupabase,
 } from './lib/supabase';
 import { EntryModal } from './components/EntryModal';
 import { AdminDrawer } from './components/AdminDrawer';
@@ -67,8 +71,19 @@ const STORAGE_KEYS = {
   favorites: 'idr_guia_favs_v1',
   audit: 'idr_guia_audit_v1',
   suggestions: 'idr_guia_suggestions_v1',
+  usuarios: 'idr_guia_usuarios_v1',
   theme: 'idr_guia_theme_v1',
 };
+
+const DEFAULT_USUARIOS = [
+  {
+    email: 'benuralvesrodriguez@gmail.com',
+    nombre: 'Benur',
+    rol: 'superadmin',
+    activo: true,
+    notas: 'Administrador principal de la guía',
+  },
+];
 
 const DIR_MAP = Object.fromEntries(DIRECCIONES.map((d) => [d.id, d]));
 
@@ -86,6 +101,7 @@ export default function App() {
   const [favorites, setFavorites] = useState(() => readStorage(STORAGE_KEYS.favorites, []));
   const [auditLog, setAuditLog] = useState(() => readStorage(STORAGE_KEYS.audit, []));
   const [suggestions, setSuggestions] = useState(() => readStorage(STORAGE_KEYS.suggestions, []));
+  const [usuarios, setUsuarios] = useState(() => readStorage(STORAGE_KEYS.usuarios, DEFAULT_USUARIOS));
   const [theme, setTheme] = useState(() => localStorage.getItem(STORAGE_KEYS.theme) || 'light');
 
   const [query, setQuery] = useState('');
@@ -145,6 +161,10 @@ export default function App() {
   useEffect(() => {
     localStorage.setItem(STORAGE_KEYS.suggestions, JSON.stringify(suggestions));
   }, [suggestions]);
+
+  useEffect(() => {
+    localStorage.setItem(STORAGE_KEYS.usuarios, JSON.stringify(usuarios));
+  }, [usuarios]);
 
   // Sesión de Supabase Auth
   useEffect(() => {
@@ -228,11 +248,16 @@ export default function App() {
     if (!isSupabaseConfigured || !supabase || !authUser) return;
     let active = true;
 
-    Promise.all([fetchAuditFromSupabase(), fetchSuggestionsFromSupabase()])
-      .then(([remoteAudit, remoteSuggestions]) => {
+    Promise.all([
+      fetchAuditFromSupabase(),
+      fetchSuggestionsFromSupabase(),
+      fetchUsuariosFromSupabase().catch(() => null),
+    ])
+      .then(([remoteAudit, remoteSuggestions, remoteUsuarios]) => {
         if (!active) return;
         if (remoteAudit) setAuditLog(remoteAudit);
         if (remoteSuggestions) setSuggestions(remoteSuggestions);
+        if (remoteUsuarios && remoteUsuarios.length > 0) setUsuarios(remoteUsuarios);
       })
       .catch((err) => {
         console.warn('Aviso al cargar panel admin:', err.message);
@@ -267,6 +292,25 @@ export default function App() {
           } else if (payload.eventType === 'DELETE' && payload.old?.id) {
             const oldId = String(payload.old.id);
             setSuggestions((prev) => prev.filter((s) => s.id !== oldId));
+          }
+        }
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'guia_usuarios' },
+        (payload) => {
+          if (payload.eventType === 'INSERT' && payload.new) {
+            const item = dbRowToUsuario(payload.new);
+            setUsuarios((prev) =>
+              prev.some((u) => u.email === item.email)
+                ? prev.map((u) => (u.email === item.email ? item : u))
+                : [...prev, item]
+            );
+          } else if (payload.eventType === 'UPDATE' && payload.new) {
+            const item = dbRowToUsuario(payload.new);
+            setUsuarios((prev) => prev.map((u) => (u.email === item.email ? item : u)));
+          } else if (payload.eventType === 'DELETE' && payload.old?.email) {
+            setUsuarios((prev) => prev.filter((u) => u.email !== payload.old.email));
           }
         }
       )
@@ -576,6 +620,57 @@ export default function App() {
     setAuthUser(null);
     setAdminMode(false);
     showToast('Sesión cerrada');
+  };
+
+  const handleSaveUsuario = async (usuario) => {
+    if (isSupabaseConfigured && !authUser) {
+      setAuthModalOpen(true);
+      return;
+    }
+    const normalized = { ...usuario, email: usuario.email.trim().toLowerCase() };
+    setUsuarios((prev) => {
+      const exists = prev.some((u) => u.email.toLowerCase() === normalized.email);
+      return exists
+        ? prev.map((u) => (u.email.toLowerCase() === normalized.email ? normalized : u))
+        : [normalized, ...prev];
+    });
+    if (isSupabaseConfigured) {
+      try {
+        await upsertUsuarioInSupabase(normalized);
+      } catch (err) {
+        console.warn(err);
+        showToast('Guardado local (ejecutá usuarios_permisos.sql en Supabase para sincronizar).');
+        return;
+      }
+    }
+    await appendAudit({
+      accion: 'sistema',
+      contactoNombre: normalized.nombre || normalized.email,
+      detalle: `Permiso actualizado: ${normalized.rol} (${normalized.activo ? 'activo' : 'inactivo'})`,
+    });
+    showToast(`Permisos guardados para ${normalized.email}`);
+  };
+
+  const handleDeleteUsuario = async (email) => {
+    if (isSupabaseConfigured && !authUser) {
+      setAuthModalOpen(true);
+      return;
+    }
+    const clean = email.trim().toLowerCase();
+    setUsuarios((prev) => prev.filter((u) => u.email.toLowerCase() !== clean));
+    if (isSupabaseConfigured) {
+      try {
+        await deleteUsuarioInSupabase(clean);
+      } catch (err) {
+        console.warn(err);
+      }
+    }
+    await appendAudit({
+      accion: 'baja',
+      contactoNombre: clean,
+      detalle: 'Permisos revocados',
+    });
+    showToast(`Se quitaron los permisos de ${clean}`);
   };
 
   const resetFilters = () => {
@@ -1446,10 +1541,13 @@ export default function App() {
         entries={entries}
         auditLog={auditLog}
         suggestions={suggestions}
+        usuarios={usuarios}
         authUser={authUser}
         realtimeStatus={realtimeStatus}
         onOpenLogin={() => setAuthModalOpen(true)}
         onSignOut={handleSignOut}
+        onSaveUsuario={handleSaveUsuario}
+        onDeleteUsuario={handleDeleteUsuario}
         onResolveSuggestion={handleResolveSuggestion}
         onEditFromSuggestion={handleEditFromSuggestion}
         onImportEntries={handleImportEntries}

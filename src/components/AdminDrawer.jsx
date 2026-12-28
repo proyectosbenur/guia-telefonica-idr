@@ -11,9 +11,17 @@ import {
   Trash2,
   Printer,
   ShieldCheck,
+  Users,
+  UserPlus,
 } from 'lucide-react';
 import { exportToCSV, exportToJSON } from '../utils/formatters';
 import { isSupabaseConfigured } from '../lib/supabase';
+
+const ROLE_META = {
+  superadmin: { label: 'Superadmin', tag: 'sistema', desc: 'Control total, permisos y restauración' },
+  editor: { label: 'Editor', tag: 'edicion', desc: 'Agregar, editar y verificar números' },
+  operador: { label: 'Operador', tag: 'alta', desc: 'Consulta rápida y reportes prioritarios' },
+};
 
 export function AdminDrawer({
   isOpen,
@@ -21,16 +29,23 @@ export function AdminDrawer({
   entries,
   auditLog,
   suggestions,
+  usuarios = [],
   authUser,
   realtimeStatus,
   onOpenLogin,
   onSignOut,
+  onSaveUsuario,
+  onDeleteUsuario,
   onResolveSuggestion,
   onEditFromSuggestion,
   onImportEntries,
   onResetOfficial,
 }) {
   const [tab, setTab] = useState('datos');
+  const [newEmail, setNewEmail] = useState('');
+  const [newNombre, setNewNombre] = useState('');
+  const [newRol, setNewRol] = useState('editor');
+  const [newNotas, setNewNotas] = useState('');
   const fileRef = useRef(null);
 
   if (!isOpen) return null;
@@ -111,6 +126,14 @@ export function AdminDrawer({
           >
             <History size={14} />
             Historial
+          </button>
+          <button
+            type="button"
+            className={`drawer-tab ${tab === 'usuarios' ? 'active' : ''}`}
+            onClick={() => setTab('usuarios')}
+          >
+            <Users size={14} />
+            Permisos
           </button>
         </div>
 
@@ -354,6 +377,173 @@ export function AdminDrawer({
                   </div>
                 ))
               )}
+            </>
+          )}
+
+          {tab === 'usuarios' && (
+            <>
+              <div className="panel-box">
+                <h4>
+                  <UserPlus size={16} color="var(--idr-teal)" />
+                  Otorgar permiso especial
+                </h4>
+                <p>
+                  Autorice usuarios por correo y elija su nivel de acceso sin entrar a la
+                  base de datos.
+                </p>
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    if (!newEmail.trim()) return;
+                    onSaveUsuario?.({
+                      email: newEmail.trim().toLowerCase(),
+                      nombre: newNombre.trim(),
+                      rol: newRol,
+                      activo: true,
+                      notas: newNotas.trim(),
+                    });
+                    setNewEmail('');
+                    setNewNombre('');
+                    setNewRol('editor');
+                    setNewNotas('');
+                  }}
+                  style={{ display: 'flex', flexDirection: 'column', gap: 10 }}
+                >
+                  <div className="form-field">
+                    <label htmlFor="usr-email">Correo electrónico *</label>
+                    <input
+                      id="usr-email"
+                      type="email"
+                      required
+                      className="form-input"
+                      placeholder="usuario@rivera.gub.uy"
+                      value={newEmail}
+                      onChange={(e) => setNewEmail(e.target.value)}
+                    />
+                  </div>
+                  <div className="form-grid">
+                    <div className="form-field">
+                      <label htmlFor="usr-nombre">Nombre</label>
+                      <input
+                        id="usr-nombre"
+                        type="text"
+                        className="form-input"
+                        placeholder="Ej: María (Telefonista)"
+                        value={newNombre}
+                        onChange={(e) => setNewNombre(e.target.value)}
+                      />
+                    </div>
+                    <div className="form-field">
+                      <label htmlFor="usr-rol">Nivel de permiso</label>
+                      <select
+                        id="usr-rol"
+                        className="form-select"
+                        value={newRol}
+                        onChange={(e) => setNewRol(e.target.value)}
+                      >
+                        <option value="superadmin">Superadmin (total)</option>
+                        <option value="editor">Editor (editar guía)</option>
+                        <option value="operador">Operador (telefonista)</option>
+                      </select>
+                    </div>
+                  </div>
+                  <div className="form-field">
+                    <label htmlFor="usr-notas">Área o nota (opcional)</label>
+                    <input
+                      id="usr-notas"
+                      type="text"
+                      className="form-input"
+                      placeholder="Ej: Central telefónica turno mañana"
+                      value={newNotas}
+                      onChange={(e) => setNewNotas(e.target.value)}
+                    />
+                  </div>
+                  <button type="submit" className="btn btn-primary btn-sm" style={{ alignSelf: 'flex-start' }}>
+                    <UserPlus size={14} />
+                    Guardar permiso
+                  </button>
+                </form>
+              </div>
+
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                <div style={{ fontSize: '0.78rem', color: 'var(--text-muted)', fontWeight: 600 }}>
+                  USUARIOS CON PERMISOS ({usuarios.length})
+                </div>
+                {usuarios.length === 0 ? (
+                  <div className="panel-box" style={{ textAlign: 'center', padding: 20 }}>
+                    <p style={{ margin: 0 }}>
+                      Todavía no hay usuarios registrados. Ejecutá{' '}
+                      <strong>supabase/usuarios_permisos.sql</strong> en Supabase para activar
+                      esta tabla.
+                    </p>
+                  </div>
+                ) : (
+                  usuarios.map((u) => {
+                    const meta = ROLE_META[u.rol] || ROLE_META.operador;
+                    const isSelf =
+                      authUser?.email?.toLowerCase() === u.email?.toLowerCase();
+                    return (
+                      <div key={u.email} className="suggestion-item" style={{ opacity: u.activo ? 1 : 0.6 }}>
+                        <div className="audit-meta">
+                          <span className={`action-tag ${meta.tag}`}>{meta.label}</span>
+                          <span style={{ color: u.activo ? 'var(--idr-green)' : 'var(--idr-danger)', fontWeight: 600 }}>
+                            {u.activo ? 'Activo' : 'Inactivo'}
+                          </span>
+                        </div>
+                        <strong style={{ fontSize: '0.9rem' }}>
+                          {u.nombre || u.email} {isSelf ? '(tú)' : ''}
+                        </strong>
+                        <span style={{ fontSize: '0.79rem', color: 'var(--text-secondary)' }}>
+                          {u.email}
+                        </span>
+                        {u.notas && (
+                          <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
+                            {u.notas}
+                          </span>
+                        )}
+                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 4, alignItems: 'center' }}>
+                          <select
+                            className="sort-select"
+                            style={{ height: 30, fontSize: '0.76rem' }}
+                            value={u.rol}
+                            aria-label={`Rol de ${u.email}`}
+                            onChange={(e) =>
+                              onSaveUsuario?.({ ...u, rol: e.target.value })
+                            }
+                          >
+                            <option value="superadmin">Superadmin</option>
+                            <option value="editor">Editor</option>
+                            <option value="operador">Operador</option>
+                          </select>
+                          <button
+                            type="button"
+                            className="btn btn-sm"
+                            style={{ height: 30, fontSize: '0.76rem' }}
+                            onClick={() => onSaveUsuario?.({ ...u, activo: !u.activo })}
+                          >
+                            {u.activo ? 'Suspender' : 'Activar'}
+                          </button>
+                          {!isSelf && (
+                            <button
+                              type="button"
+                              className="btn btn-sm btn-ghost"
+                              style={{ height: 30 }}
+                              aria-label={`Quitar permiso a ${u.email}`}
+                              onClick={() => {
+                                if (window.confirm(`¿Quitar los permisos de "${u.email}"?`)) {
+                                  onDeleteUsuario?.(u.email);
+                                }
+                              }}
+                            >
+                              <Trash2 size={14} />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
             </>
           )}
         </div>

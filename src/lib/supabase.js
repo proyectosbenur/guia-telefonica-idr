@@ -208,3 +208,54 @@ export async function deleteSuggestionInSupabase(id) {
   if (error) throw error;
   return true;
 }
+
+// ---------- Usuarios y Permisos ----------
+export function dbRowToUsuario(row) {
+  return {
+    email: row.email,
+    nombre: row.nombre || '',
+    rol: row.rol || 'operador',
+    activo: row.activo !== false,
+    notas: row.notas || '',
+    actualizado: row.modificado_en || row.creado_en || new Date().toISOString(),
+  };
+}
+
+export async function fetchUsuariosFromSupabase() {
+  if (!supabase) return null;
+  const { data, error } = await supabase
+    .from('guia_usuarios')
+    .select('*')
+    .order('rol', { ascending: false })
+    .order('email', { ascending: true });
+  if (error) throw error;
+  return data.map(dbRowToUsuario);
+}
+
+export async function upsertUsuarioInSupabase(user) {
+  if (!supabase) return null;
+  const { data, error } = await supabase
+    .from('guia_usuarios')
+    .upsert({
+      email: user.email.trim().toLowerCase(),
+      nombre: user.nombre?.trim() || '',
+      rol: user.rol || 'editor',
+      activo: user.activo !== false,
+      notas: user.notas?.trim() || '',
+      modificado_en: new Date().toISOString(),
+    })
+    .select()
+    .single();
+  if (error) throw error;
+  return dbRowToUsuario(data);
+}
+
+export async function deleteUsuarioInSupabase(email) {
+  if (!supabase) return null;
+  const { error } = await supabase
+    .from('guia_usuarios')
+    .delete()
+    .eq('email', email.trim().toLowerCase());
+  if (error) throw error;
+  return true;
+}
