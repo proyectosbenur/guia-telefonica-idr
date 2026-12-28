@@ -553,10 +553,17 @@ a {
 
 .direction-tabs {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
-  overflow-x: auto;
   padding: 18px 0 8px;
-  scrollbar-width: thin;
+}
+
+@media (max-width: 720px) {
+  .direction-tabs {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: thin;
+  }
 }
 
 .dir-tab {
