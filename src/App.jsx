@@ -28,6 +28,8 @@ import {
   Sparkles,
   Cloud,
   HardDrive,
+  Lock,
+  LogOut,
 } from 'lucide-react';
 import { DIRECCIONES, INITIAL_DIRECTORY, QUICK_INTENTS } from './data/directoryData';
 import {
@@ -39,16 +41,26 @@ import {
 } from './utils/formatters';
 import { useSpeech } from './hooks/useSpeech';
 import {
+  supabase,
   isSupabaseConfigured,
+  dbRowToEntry,
+  dbRowToAudit,
+  dbRowToSuggestion,
+  signOutAdmin,
   fetchDirectoryFromSupabase,
   upsertEntryInSupabase,
+  bulkUpsertEntriesInSupabase,
   deleteEntryInSupabase,
   logAuditInSupabase,
   fetchAuditFromSupabase,
+  fetchSuggestionsFromSupabase,
   createSuggestionInSupabase,
+  updateSuggestionStatusInSupabase,
+  deleteSuggestionInSupabase,
 } from './lib/supabase';
 import { EntryModal } from './components/EntryModal';
 import { AdminDrawer } from './components/AdminDrawer';
+import { AuthModal } from './components/AuthModal';
 
 const STORAGE_KEYS = {
   entries: 'idr_guia_entries_v1',
@@ -88,6 +100,9 @@ export default function App() {
   const [toast, setToast] = useState('');
   const [copiedKey, setCopiedKey] = useState('');
   const [syncing, setSyncing] = useState(false);
+  const [authUser, setAuthUser] = useState(null);
+  const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [realtimeStatus, setRealtimeStatus] = useState('OFFLINE');
 
   const searchInputRef = useRef(null);
   const toastTimerRef = useRef(null);
@@ -131,31 +146,137 @@ export default function App() {
     localStorage.setItem(STORAGE_KEYS.suggestions, JSON.stringify(suggestions));
   }, [suggestions]);
 
-  // Carga inicial desde Supabase si está configurado
+  // Sesión de Supabase Auth
   useEffect(() => {
-    if (!isSupabaseConfigured) return;
+    if (!isSupabaseConfigured || !supabase) return;
+    let active = true;
+
+    supabase.auth.getSession().then(({ data }) => {
+      if (!active) return;
+      const user = data?.session?.user || null;
+      setAuthUser(user);
+      if (user) setAdminMode(true);
+    });
+
+    const { data: authListener } = supabase.auth.onAuthStateChange((_event, session) => {
+      const user = session?.user || null;
+      setAuthUser(user);
+      if (!user) {
+        setAdminMode(false);
+      }
+    });
+
+    return () => {
+      active = false;
+      authListener?.subscription?.unsubscribe();
+    };
+  }, []);
+
+  // Carga inicial desde Supabase + suscripción Realtime en vivo
+  useEffect(() => {
+    if (!isSupabaseConfigured || !supabase) return;
     let active = true;
     setSyncing(true);
-    Promise.all([fetchDirectoryFromSupabase(), fetchAuditFromSupabase()])
-      .then(([remoteEntries, remoteAudit]) => {
+
+    fetchDirectoryFromSupabase()
+      .then((remoteEntries) => {
         if (!active) return;
         if (remoteEntries && remoteEntries.length > 0) {
           setEntries(remoteEntries);
         }
-        if (remoteAudit) {
-          setAuditLog(remoteAudit);
-        }
       })
       .catch((err) => {
-        console.warn('No se pudo conectar a Supabase, usando caché local:', err.message);
+        console.warn('No se pudo cargar guía desde Supabase, usando caché local:', err.message);
       })
       .finally(() => {
         if (active) setSyncing(false);
       });
+
+    const channel = supabase
+      .channel('guia-idr-realtime')
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'guia_contactos' },
+        (payload) => {
+          if (payload.eventType === 'INSERT' && payload.new) {
+            const incoming = dbRowToEntry(payload.new);
+            setEntries((prev) =>
+              prev.some((e) => e.id === incoming.id)
+                ? prev.map((e) => (e.id === incoming.id ? incoming : e))
+                : [incoming, ...prev]
+            );
+          } else if (payload.eventType === 'UPDATE' && payload.new) {
+            const incoming = dbRowToEntry(payload.new);
+            setEntries((prev) => prev.map((e) => (e.id === incoming.id ? incoming : e)));
+          } else if (payload.eventType === 'DELETE' && payload.old?.id) {
+            setEntries((prev) => prev.filter((e) => e.id !== payload.old.id));
+          }
+        }
+      )
+      .subscribe((status) => {
+        if (active) setRealtimeStatus(status);
+      });
+
     return () => {
       active = false;
+      supabase.removeChannel(channel);
     };
   }, []);
+
+  // Cuando inicia sesión un administrador, cargar historial y reportes + escucharlos en vivo
+  useEffect(() => {
+    if (!isSupabaseConfigured || !supabase || !authUser) return;
+    let active = true;
+
+    Promise.all([fetchAuditFromSupabase(), fetchSuggestionsFromSupabase()])
+      .then(([remoteAudit, remoteSuggestions]) => {
+        if (!active) return;
+        if (remoteAudit) setAuditLog(remoteAudit);
+        if (remoteSuggestions) setSuggestions(remoteSuggestions);
+      })
+      .catch((err) => {
+        console.warn('Aviso al cargar panel admin:', err.message);
+      });
+
+    const adminChannel = supabase
+      .channel('guia-idr-admin-realtime')
+      .on(
+        'postgres_changes',
+        { event: 'INSERT', schema: 'public', table: 'guia_historial' },
+        (payload) => {
+          if (payload.new) {
+            const item = dbRowToAudit(payload.new);
+            setAuditLog((prev) =>
+              prev.some((x) => x.id === item.id) ? prev : [item, ...prev].slice(0, 60)
+            );
+          }
+        }
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'guia_sugerencias' },
+        (payload) => {
+          if (payload.eventType === 'INSERT' && payload.new) {
+            const item = dbRowToSuggestion(payload.new);
+            setSuggestions((prev) =>
+              prev.some((s) => s.id === item.id) ? prev : [item, ...prev]
+            );
+          } else if (payload.eventType === 'UPDATE' && payload.new) {
+            const item = dbRowToSuggestion(payload.new);
+            setSuggestions((prev) => prev.map((s) => (s.id === item.id ? item : s)));
+          } else if (payload.eventType === 'DELETE' && payload.old?.id) {
+            const oldId = String(payload.old.id);
+            setSuggestions((prev) => prev.filter((s) => s.id !== oldId));
+          }
+        }
+      )
+      .subscribe();
+
+    return () => {
+      active = false;
+      supabase.removeChannel(adminChannel);
+    };
+  }, [authUser]);
 
   // Atajo de teclado Ctrl/Cmd + K o "/" para buscar al instante
   useEffect(() => {
@@ -257,19 +378,29 @@ export default function App() {
     });
   };
 
-  const appendAudit = useCallback(async (item) => {
-    const entry = {
-      id: `log-${Date.now()}`,
-      fecha: new Date().toISOString(),
-      ...item,
-    };
-    setAuditLog((prev) => [entry, ...prev].slice(0, 80));
-    if (isSupabaseConfigured) {
-      await logAuditInSupabase(entry);
-    }
-  }, []);
+  const appendAudit = useCallback(
+    async (item) => {
+      const entry = {
+        id: `log-${Date.now()}`,
+        fecha: new Date().toISOString(),
+        usuario: authUser?.email || 'Gestión Interna',
+        ...item,
+      };
+      setAuditLog((prev) => [entry, ...prev].slice(0, 80));
+      if (isSupabaseConfigured && authUser) {
+        await logAuditInSupabase(entry);
+      }
+    },
+    [authUser]
+  );
 
   const handleSaveEntry = async (payload, isEdit) => {
+    if (isSupabaseConfigured && !authUser) {
+      setAuthModalOpen(true);
+      showToast('Inicie sesión como administrador para guardar cambios.');
+      return;
+    }
+
     setEntries((prev) => {
       if (isEdit) {
         return prev.map((e) => (e.id === payload.id ? payload : e));
@@ -282,7 +413,7 @@ export default function App() {
         await upsertEntryInSupabase(payload);
       } catch (err) {
         console.error(err);
-        showToast('Guardado localmente (error al sincronizar con Supabase).');
+        showToast('Error al guardar en Supabase. Verifique su sesión.');
         return;
       }
     }
@@ -298,10 +429,15 @@ export default function App() {
         : `Nueva oficina agregada en ${payload.direccion}`,
     });
 
-    showToast(isEdit ? 'Cambios guardados correctamente' : 'Nueva oficina agregada a la guía');
+    showToast(isEdit ? 'Cambios guardados en tiempo real' : 'Nueva oficina agregada en tiempo real');
   };
 
   const handleDeleteEntry = async (entry) => {
+    if (isSupabaseConfigured && !authUser) {
+      setAuthModalOpen(true);
+      return;
+    }
+
     setEntries((prev) => prev.filter((e) => e.id !== entry.id));
     setFavorites((prev) => prev.filter((id) => id !== entry.id));
 
@@ -310,6 +446,8 @@ export default function App() {
         await deleteEntryInSupabase(entry.id);
       } catch (err) {
         console.error(err);
+        showToast('Error al eliminar en Supabase.');
+        return;
       }
     }
 
@@ -324,23 +462,43 @@ export default function App() {
   };
 
   const handleSubmitSuggestion = async (sug) => {
-    setSuggestions((prev) => [sug, ...prev]);
-    if (isSupabaseConfigured) {
+    if (!isSupabaseConfigured) {
+      setSuggestions((prev) => [sug, ...prev]);
+    } else {
       try {
         await createSuggestionInSupabase(sug);
+        if (authUser) {
+          setSuggestions((prev) => [sug, ...prev]);
+        }
+      } catch (err) {
+        console.warn(err);
+        showToast('No se pudo enviar el reporte. Intente nuevamente.');
+        return;
+      }
+    }
+    showToast('¡Gracias! Su reporte fue enviado a los administradores.');
+  };
+
+  const handleResolveSuggestion = async (id, action) => {
+    if (action === 'eliminar') {
+      setSuggestions((prev) => prev.filter((s) => s.id !== id));
+      if (isSupabaseConfigured && authUser) {
+        try {
+          await deleteSuggestionInSupabase(id);
+        } catch (err) {
+          console.warn(err);
+        }
+      }
+      return;
+    }
+    setSuggestions((prev) => prev.map((s) => (s.id === id ? { ...s, estado: action } : s)));
+    if (isSupabaseConfigured && authUser) {
+      try {
+        await updateSuggestionStatusInSupabase(id, action);
       } catch (err) {
         console.warn(err);
       }
     }
-    showToast('¡Gracias! Su reporte quedó registrado en Gestión.');
-  };
-
-  const handleResolveSuggestion = (id, action) => {
-    if (action === 'eliminar') {
-      setSuggestions((prev) => prev.filter((s) => s.id !== id));
-      return;
-    }
-    setSuggestions((prev) => prev.map((s) => (s.id === id ? { ...s, estado: action } : s)));
     showToast('Reporte marcado como resuelto');
   };
 
@@ -353,9 +511,22 @@ export default function App() {
     }
   };
 
-  const handleImportEntries = (imported) => {
+  const handleImportEntries = async (imported) => {
+    if (isSupabaseConfigured && !authUser) {
+      setAuthModalOpen(true);
+      return;
+    }
     setEntries(imported);
-    appendAudit({
+    if (isSupabaseConfigured) {
+      try {
+        await bulkUpsertEntriesInSupabase(imported);
+      } catch (err) {
+        console.error(err);
+        showToast('Error al importar en Supabase.');
+        return;
+      }
+    }
+    await appendAudit({
       accion: 'sistema',
       contactoNombre: 'Importación masiva',
       detalle: `Se cargaron ${imported.length} registros desde archivo JSON`,
@@ -363,14 +534,48 @@ export default function App() {
     showToast(`Se importaron ${imported.length} registros correctamente`);
   };
 
-  const handleResetOfficial = () => {
+  const handleResetOfficial = async () => {
+    if (isSupabaseConfigured && !authUser) {
+      setAuthModalOpen(true);
+      return;
+    }
     setEntries(INITIAL_DIRECTORY);
-    appendAudit({
+    if (isSupabaseConfigured) {
+      try {
+        await bulkUpsertEntriesInSupabase(INITIAL_DIRECTORY);
+      } catch (err) {
+        console.error(err);
+        showToast('Error al restaurar en Supabase.');
+        return;
+      }
+    }
+    await appendAudit({
       accion: 'sistema',
       contactoNombre: 'Restauración oficial',
       detalle: 'Se restauraron los 152 registros del PDF Agosto 2024',
     });
     showToast('Guía restaurada a la versión oficial de Agosto 2024');
+  };
+
+  const handleToggleAdmin = () => {
+    if (isSupabaseConfigured && !authUser) {
+      setAuthModalOpen(true);
+      return;
+    }
+    const next = !adminMode;
+    setAdminMode(next);
+    showToast(
+      next
+        ? 'Modo Gestión activo: puede editar y agregar números'
+        : 'Modo Consulta pública activo'
+    );
+  };
+
+  const handleSignOut = async () => {
+    await signOutAdmin();
+    setAuthUser(null);
+    setAdminMode(false);
+    showToast('Sesión cerrada');
   };
 
   const resetFilters = () => {
@@ -417,22 +622,34 @@ export default function App() {
             <button
               type="button"
               className={`btn ${adminMode ? 'btn-active' : ''}`}
-              onClick={() => {
-                const next = !adminMode;
-                setAdminMode(next);
-                showToast(
-                  next
-                    ? 'Modo Gestión activo: puede editar y agregar números'
-                    : 'Modo Consulta pública activo'
-                );
-              }}
+              onClick={handleToggleAdmin}
               id="btn-toggle-admin"
             >
-              <SlidersHorizontal size={15} />
+              {isSupabaseConfigured && !authUser ? (
+                <Lock size={15} />
+              ) : (
+                <SlidersHorizontal size={15} />
+              )}
               <span className="btn-label-desktop">
-                {adminMode ? 'Gestión activa' : 'Modo Gestión'}
+                {isSupabaseConfigured && !authUser
+                  ? 'Ingresar Admin'
+                  : adminMode
+                    ? 'Gestión activa'
+                    : 'Modo Gestión'}
               </span>
             </button>
+
+            {authUser && (
+              <button
+                type="button"
+                className="btn btn-icon"
+                onClick={handleSignOut}
+                title={`Cerrar sesión (${authUser.email})`}
+                aria-label="Cerrar sesión de administrador"
+              >
+                <LogOut size={15} />
+              </button>
+            )}
 
             {adminMode && (
               <button
@@ -585,7 +802,9 @@ export default function App() {
               {syncing
                 ? 'Sincronizando…'
                 : isSupabaseConfigured
-                  ? 'Conectado a Supabase'
+                  ? realtimeStatus === 'SUBSCRIBED'
+                    ? 'En vivo · Supabase'
+                    : 'Conectado a Supabase'
                   : 'Datos oficiales · Agosto 2024'}
             </span>
             <button
@@ -1227,10 +1446,24 @@ export default function App() {
         entries={entries}
         auditLog={auditLog}
         suggestions={suggestions}
+        authUser={authUser}
+        realtimeStatus={realtimeStatus}
+        onOpenLogin={() => setAuthModalOpen(true)}
+        onSignOut={handleSignOut}
         onResolveSuggestion={handleResolveSuggestion}
         onEditFromSuggestion={handleEditFromSuggestion}
         onImportEntries={handleImportEntries}
         onResetOfficial={handleResetOfficial}
+      />
+
+      <AuthModal
+        isOpen={authModalOpen}
+        onClose={() => setAuthModalOpen(false)}
+        onSuccess={(user) => {
+          setAuthUser(user);
+          setAdminMode(true);
+          showToast(`Bienvenido, ${user.email}`);
+        }}
       />
     </div>
   );

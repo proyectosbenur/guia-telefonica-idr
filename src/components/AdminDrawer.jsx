@@ -21,6 +21,10 @@ export function AdminDrawer({
   entries,
   auditLog,
   suggestions,
+  authUser,
+  realtimeStatus,
+  onOpenLogin,
+  onSignOut,
   onResolveSuggestion,
   onEditFromSuggestion,
   onImportEntries,
@@ -117,16 +121,42 @@ export function AdminDrawer({
                 <h4>
                   <ShieldCheck size={16} color={isSupabaseConfigured ? 'var(--idr-green)' : 'var(--idr-amber)'} />
                   Estado de base de datos:{' '}
-                  {isSupabaseConfigured ? 'Supabase conectado' : 'Modo Local (navegador)'}
+                  {isSupabaseConfigured
+                    ? realtimeStatus === 'SUBSCRIBED'
+                      ? 'Supabase En Vivo'
+                      : 'Supabase conectado'
+                    : 'Modo Local (navegador)'}
                 </h4>
                 <p>
                   {isSupabaseConfigured
-                    ? 'Los cambios realizados se sincronizan en tiempo real con su base de datos Supabase para todos los usuarios.'
-                    : 'La guía funciona al 100% con persistencia local. Cuando conecte sus variables VITE_SUPABASE_URL y VITE_SUPABASE_ANON_KEY en Vercel, se sincronizará automáticamente con su cuenta Supabase.'}
+                    ? authUser
+                      ? `Sesión activa como ${authUser.email}. Cada cambio se guarda en Supabase y se actualiza en tiempo real para todos los usuarios.`
+                      : 'La guía está sincronizada en tiempo real. Inicie sesión como administrador para editar números, aprobar reportes o ver el historial.'
+                    : 'La guía funciona al 100% con persistencia local. Cuando agregue VITE_SUPABASE_URL y VITE_SUPABASE_ANON_KEY en Vercel, se activarán el login de administrador y los cambios en tiempo real.'}
                 </p>
+                {isSupabaseConfigured && (
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 6 }}>
+                    {authUser ? (
+                      <button type="button" className="btn btn-sm" onClick={onSignOut}>
+                        Cerrar sesión
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-primary"
+                        onClick={() => {
+                          onClose();
+                          onOpenLogin();
+                        }}
+                      >
+                        Iniciar sesión Admin
+                      </button>
+                    )}
+                  </div>
+                )}
                 {!isSupabaseConfigured && (
                   <p style={{ fontFamily: 'var(--font-mono)', fontSize: '0.74rem', margin: 0 }}>
-                    SQL incluido en: <strong>supabase/schema.sql</strong>
+                    SQL incluido en: <strong>supabase/schema.sql</strong> y <strong>supabase/seed.sql</strong>
                   </p>
                 )}
               </div>

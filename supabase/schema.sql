@@ -1,9 +1,10 @@
 -- =====================================================================
 -- Guía Telefónica Institucional — Intendencia Departamental de Rivera
--- Esquema para Supabase (PostgreSQL)
+-- Esquema para Supabase (PostgreSQL + Auth + Realtime)
 -- Ejecutar en: Supabase Dashboard -> SQL Editor -> New Query -> Run
 -- =====================================================================
 
+-- 1. Tabla principal de contactos
 create table if not exists public.guia_contactos (
   id text primary key,
   nombre text not null,
@@ -25,18 +26,18 @@ create table if not exists public.guia_contactos (
 create index if not exists idx_guia_contactos_direccion
   on public.guia_contactos (direccion);
 
--- Historial de cambios (Auditoría)
+-- 2. Historial de cambios (Auditoría)
 create table if not exists public.guia_historial (
   id bigserial primary key,
   accion text not null, -- 'alta' | 'edicion' | 'baja' | 'sistema'
   contacto_id text,
   contacto_nombre text not null,
   detalle text not null default '',
-  usuario text not null default 'Gestión Interna',
+  usuario text not null default 'Administrador',
   creado_en timestamptz not null default now()
 );
 
--- Reportes / sugerencias de corrección enviadas por ciudadanos o funcionarios
+-- 3. Reportes / sugerencias de corrección enviadas por ciudadanos o funcionarios
 create table if not exists public.guia_sugerencias (
   id bigserial primary key,
   contacto_id text,
@@ -48,37 +49,75 @@ create table if not exists public.guia_sugerencias (
   creado_en timestamptz not null default now()
 );
 
--- Row Level Security (RLS)
+-- 4. Row Level Security (RLS)
 alter table public.guia_contactos enable row level security;
 alter table public.guia_historial enable row level security;
 alter table public.guia_sugerencias enable row level security;
 
--- Lectura pública de la guía
+-- Limpiar políticas previas si se vuelve a ejecutar este script
+drop policy if exists "Lectura publica de guia_contactos" on public.guia_contactos;
+drop policy if exists "Escritura guia_contactos" on public.guia_contactos;
+drop policy if exists "Admins escriben guia_contactos" on public.guia_contactos;
+
+drop policy if exists "Lectura publica de guia_historial" on public.guia_historial;
+drop policy if exists "Escritura guia_historial" on public.guia_historial;
+drop policy if exists "Admins leen guia_historial" on public.guia_historial;
+drop policy if exists "Admins escriben guia_historial" on public.guia_historial;
+
+drop policy if exists "Insercion publica de guia_sugerencias" on public.guia_sugerencias;
+drop policy if exists "Lectura publica de guia_sugerencias" on public.guia_sugerencias;
+drop policy if exists "Admins gestionan guia_sugerencias" on public.guia_sugerencias;
+
+-- Contactos: lectura pública para todos; edición solo administradores autenticados
 create policy "Lectura publica de guia_contactos"
   on public.guia_contactos for select
   using (true);
 
--- Lectura de historial para gestión
-create policy "Lectura publica de guia_historial"
-  on public.guia_historial for select
-  using (true);
+create policy "Admins escriben guia_contactos"
+  on public.guia_contactos for all
+  using (auth.role() = 'authenticated')
+  with check (auth.role() = 'authenticated');
 
--- Cualquiera puede enviar sugerencias de corrección
+-- Historial: solo administradores autenticados pueden ver y registrar auditoría
+create policy "Admins leen guia_historial"
+  on public.guia_historial for select
+  using (auth.role() = 'authenticated');
+
+create policy "Admins escriben guia_historial"
+  on public.guia_historial for insert
+  with check (auth.role() = 'authenticated');
+
+-- Sugerencias: cualquiera puede enviar un reporte; solo administradores ven/resuelven/eliminan
 create policy "Insercion publica de guia_sugerencias"
   on public.guia_sugerencias for insert
   with check (true);
 
-create policy "Lectura publica de guia_sugerencias"
-  on public.guia_sugerencias for select
-  using (true);
+create policy "Admins gestionan guia_sugerencias"
+  on public.guia_sugerencias for all
+  using (auth.role() = 'authenticated')
+  with check (auth.role() = 'authenticated');
 
--- Escritura en contactos e historial (para entorno interno)
--- IMPORTANTE: Cuando actives Supabase Auth, cambia `using (true)` por `auth.role() = 'authenticated'`
-create policy "Escritura guia_contactos"
-  on public.guia_contactos for all
-  using (true)
-  with check (true);
+-- 5. Habilitar Supabase Realtime para cambios en vivo
+do $$
+begin
+  if not exists (
+    select 1 from pg_publication_tables
+    where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = 'guia_contactos'
+  ) then
+    alter publication supabase_realtime add table public.guia_contactos;
+  end if;
 
-create policy "Escritura guia_historial"
-  on public.guia_historial for insert
-  with check (true);
+  if not exists (
+    select 1 from pg_publication_tables
+    where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = 'guia_sugerencias'
+  ) then
+    alter publication supabase_realtime add table public.guia_sugerencias;
+  end if;
+
+  if not exists (
+    select 1 from pg_publication_tables
+    where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = 'guia_historial'
+  ) then
+    alter publication supabase_realtime add table public.guia_historial;
+  end if;
+end $$;

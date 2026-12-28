@@ -5,17 +5,22 @@ const supabaseAnonKey = import.meta.env.VITE_SUPABASE_ANON_KEY;
 
 export const isSupabaseConfigured = Boolean(
   supabaseUrl &&
-  supabaseAnonKey &&
-  !supabaseUrl.includes('TU-PROYECTO') &&
-  !supabaseAnonKey.includes('TU-ANON-KEY')
+    supabaseAnonKey &&
+    !supabaseUrl.includes('TU-PROYECTO') &&
+    !supabaseAnonKey.includes('TU-ANON-KEY')
 );
 
 export const supabase = isSupabaseConfigured
-  ? createClient(supabaseUrl, supabaseAnonKey)
+  ? createClient(supabaseUrl, supabaseAnonKey, {
+      auth: {
+        persistSession: true,
+        autoRefreshToken: true,
+      },
+    })
   : null;
 
 /**
- * Mapeo entre nombres de columna snake_case (Postgres / Supabase)
+ * Mapeo entre columnas snake_case (Postgres / Supabase)
  * y propiedades camelCase en el frontend.
  */
 export function dbRowToEntry(row) {
@@ -51,9 +56,49 @@ export function entryToDbRow(entry) {
     es_cabecera: Boolean(entry.esCabecera),
     verificado: Boolean(entry.verificado),
     actualizado: entry.actualizado || new Date().toISOString().slice(0, 10),
+    modificado_en: new Date().toISOString(),
   };
 }
 
+export function dbRowToAudit(row) {
+  return {
+    id: String(row.id),
+    accion: row.accion,
+    contactoId: row.contacto_id,
+    contactoNombre: row.contacto_nombre,
+    detalle: row.detalle,
+    usuario: row.usuario,
+    fecha: row.creado_en,
+  };
+}
+
+export function dbRowToSuggestion(row) {
+  return {
+    id: String(row.id),
+    contactoId: row.contacto_id,
+    contactoNombre: row.contacto_nombre,
+    tipo: row.tipo,
+    mensaje: row.mensaje,
+    propuesta: row.propuesta || '',
+    estado: row.estado || 'pendiente',
+    fecha: row.creado_en,
+  };
+}
+
+// ---------- Auth ----------
+export async function signInAdmin(email, password) {
+  if (!supabase) throw new Error('Supabase no está configurado.');
+  const { data, error } = await supabase.auth.signInWithPassword({ email, password });
+  if (error) throw error;
+  return data.user;
+}
+
+export async function signOutAdmin() {
+  if (!supabase) return;
+  await supabase.auth.signOut();
+}
+
+// ---------- Contactos ----------
 export async function fetchDirectoryFromSupabase() {
   if (!supabase) return null;
   const { data, error } = await supabase
@@ -77,6 +122,14 @@ export async function upsertEntryInSupabase(entry) {
   return dbRowToEntry(data);
 }
 
+export async function bulkUpsertEntriesInSupabase(entries) {
+  if (!supabase) return null;
+  const rows = entries.map(entryToDbRow);
+  const { error } = await supabase.from('guia_contactos').upsert(rows);
+  if (error) throw error;
+  return true;
+}
+
 export async function deleteEntryInSupabase(id) {
   if (!supabase) return null;
   const { error } = await supabase.from('guia_contactos').delete().eq('id', id);
@@ -84,6 +137,7 @@ export async function deleteEntryInSupabase(id) {
   return true;
 }
 
+// ---------- Historial ----------
 export async function logAuditInSupabase(logItem) {
   if (!supabase) return null;
   const { error } = await supabase.from('guia_historial').insert({
@@ -91,7 +145,7 @@ export async function logAuditInSupabase(logItem) {
     contacto_id: logItem.contactoId || null,
     contacto_nombre: logItem.contactoNombre,
     detalle: logItem.detalle,
-    usuario: logItem.usuario || 'Gestión Interna',
+    usuario: logItem.usuario || 'Administrador',
   });
   if (error) console.warn('Audit log sync warning:', error.message);
 }
@@ -102,33 +156,55 @@ export async function fetchAuditFromSupabase() {
     .from('guia_historial')
     .select('*')
     .order('creado_en', { ascending: false })
-    .limit(50);
+    .limit(60);
   if (error) throw error;
-  return data.map((r) => ({
-    id: r.id,
-    accion: r.accion,
-    contactoId: r.contacto_id,
-    contactoNombre: r.contacto_nombre,
-    detalle: r.detalle,
-    usuario: r.usuario,
-    fecha: r.creado_en,
-  }));
+  return data.map(dbRowToAudit);
+}
+
+// ---------- Sugerencias ----------
+export async function fetchSuggestionsFromSupabase() {
+  if (!supabase) return null;
+  const { data, error } = await supabase
+    .from('guia_sugerencias')
+    .select('*')
+    .order('creado_en', { ascending: false })
+    .limit(60);
+  if (error) throw error;
+  return data.map(dbRowToSuggestion);
 }
 
 export async function createSuggestionInSupabase(suggestion) {
   if (!supabase) return null;
-  const { data, error } = await supabase
-    .from('guia_sugerencias')
-    .insert({
-      contacto_id: suggestion.contactoId || null,
-      contacto_nombre: suggestion.contactoNombre,
-      tipo: suggestion.tipo,
-      mensaje: suggestion.mensaje,
-      propuesta: suggestion.propuesta || '',
-      estado: 'pendiente',
-    })
-    .select()
-    .single();
+  const { error } = await supabase.from('guia_sugerencias').insert({
+    contacto_id: suggestion.contactoId || null,
+    contacto_nombre: suggestion.contactoNombre,
+    tipo: suggestion.tipo,
+    mensaje: suggestion.mensaje,
+    propuesta: suggestion.propuesta || '',
+    estado: 'pendiente',
+  });
   if (error) throw error;
-  return data;
+  return true;
+}
+
+export async function updateSuggestionStatusInSupabase(id, estado) {
+  if (!supabase) return null;
+  const numericId = Number(id);
+  const { error } = await supabase
+    .from('guia_sugerencias')
+    .update({ estado })
+    .eq('id', Number.isNaN(numericId) ? id : numericId);
+  if (error) throw error;
+  return true;
+}
+
+export async function deleteSuggestionInSupabase(id) {
+  if (!supabase) return null;
+  const numericId = Number(id);
+  const { error } = await supabase
+    .from('guia_sugerencias')
+    .delete()
+    .eq('id', Number.isNaN(numericId) ? id : numericId);
+  if (error) throw error;
+  return true;
 }
