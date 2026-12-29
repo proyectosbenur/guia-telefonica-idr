@@ -189,7 +189,13 @@ export function exportToCSV(entries) {
     'Actualizado',
   ];
 
-  const escape = (val) => `"${String(val ?? '').replace(/"/g, '""')}"`;
+  const escape = (val) => {
+    let s = String(val ?? '');
+    if (/^[=+\-@\t\r]/.test(s)) {
+      s = `'${s}`;
+    }
+    return `"${s.replace(/"/g, '""')}"`;
+  };
 
   const rows = entries.map((e) =>
     [

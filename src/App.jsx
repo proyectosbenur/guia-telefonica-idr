@@ -75,15 +75,7 @@ const STORAGE_KEYS = {
   theme: 'idr_guia_theme_v1',
 };
 
-const DEFAULT_USUARIOS = [
-  {
-    email: 'benuralvesrodriguez@gmail.com',
-    nombre: 'Benur',
-    rol: 'superadmin',
-    activo: true,
-    notas: 'Administrador principal de la guía',
-  },
-];
+const DEFAULT_USUARIOS = [];
 
 const DIR_MAP = Object.fromEntries(DIRECCIONES.map((d) => [d.id, d]));
 
